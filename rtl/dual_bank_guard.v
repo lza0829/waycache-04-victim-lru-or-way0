@@ -27,6 +27,14 @@ module dual_bank_guard (
     input  wire                  a_mem_rsp_err,
     output wire [15:0]           a_cnt_miss,
     output wire [15:0]           a_cnt_wb,
+    // 通道甲牺牲路私有读钩：与通道乙完全独立，双线程并发探测不串账
+    output wire                  a_dbg_victim_comb,
+    output wire                  a_dbg_victim_pol,
+    output wire                  a_dbg_victim_valid,
+    output wire [`WC_IDX_W-1:0]  a_dbg_lookup_set,
+    output wire                  a_dbg_wb_fire,
+    output wire                  a_dbg_wb_beat,
+    output wire                  a_dbg_wb_way,
 
     // 通道乙请求与应答
     input  wire                  b_req_valid,
@@ -49,7 +57,15 @@ module dual_bank_guard (
     input  wire [`WC_DATA_W-1:0] b_mem_rsp_rdata,
     input  wire                  b_mem_rsp_err,
     output wire [15:0]           b_cnt_miss,
-    output wire [15:0]           b_cnt_wb
+    output wire [15:0]           b_cnt_wb,
+    // 通道乙牺牲路私有读钩：与通道甲完全独立，双线程并发探测不串账
+    output wire                  b_dbg_victim_comb,
+    output wire                  b_dbg_victim_pol,
+    output wire                  b_dbg_victim_valid,
+    output wire [`WC_IDX_W-1:0]  b_dbg_lookup_set,
+    output wire                  b_dbg_wb_fire,
+    output wire                  b_dbg_wb_beat,
+    output wire                  b_dbg_wb_way
 );
     waycache_top u_bank_alpha (
         .clk              (clk),
@@ -87,7 +103,19 @@ module dual_bank_guard (
         .dbg_state        (),
         .dbg_victim_way   (),
         .dbg_hit_way      (),
-        .dbg_byte_parity  ()
+        .dbg_byte_parity  (),
+        .dbg_victim_comb  (a_dbg_victim_comb),
+        .dbg_victim_lru   (),
+        .dbg_victim_pol   (a_dbg_victim_pol),
+        .dbg_victim_valid (a_dbg_victim_valid),
+        .dbg_lookup_set   (a_dbg_lookup_set),
+        .dbg_way0_valid   (),
+        .dbg_way1_valid   (),
+        .dbg_wb_fire      (a_dbg_wb_fire),
+        .dbg_wb_beat      (a_dbg_wb_beat),
+        .dbg_wb_addr      (),
+        .dbg_wb_data      (),
+        .dbg_wb_way       (a_dbg_wb_way)
     );
 
     waycache_top u_bank_beta (
@@ -126,6 +154,18 @@ module dual_bank_guard (
         .dbg_state        (),
         .dbg_victim_way   (),
         .dbg_hit_way      (),
-        .dbg_byte_parity  ()
+        .dbg_byte_parity  (),
+        .dbg_victim_comb  (b_dbg_victim_comb),
+        .dbg_victim_lru   (),
+        .dbg_victim_pol   (b_dbg_victim_pol),
+        .dbg_victim_valid (b_dbg_victim_valid),
+        .dbg_lookup_set   (b_dbg_lookup_set),
+        .dbg_way0_valid   (),
+        .dbg_way1_valid   (),
+        .dbg_wb_fire      (b_dbg_wb_fire),
+        .dbg_wb_beat      (b_dbg_wb_beat),
+        .dbg_wb_addr      (),
+        .dbg_wb_data      (),
+        .dbg_wb_way       (b_dbg_wb_way)
     );
 endmodule

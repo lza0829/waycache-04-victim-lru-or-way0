@@ -49,6 +49,15 @@ def parse_summary(log: str) -> dict[str, str]:
     return rows[-1] if rows else {}
 
 
+def parse_victim_samples(log: str) -> list[dict[str, str]]:
+    """解析牺牲路规则样本：VICTIM_SAMPLE 四档样本与 VICTIM_WB 写回对读账。"""
+    return parse_tagged_lines(log, "VICTIM_SAMPLE")
+
+
+def parse_victim_wb(log: str) -> list[dict[str, str]]:
+    return parse_tagged_lines(log, "VICTIM_WB")
+
+
 def parse_wave_tracks(log: str, limit: int = 48) -> tuple[list[dict], list[list[str]]]:
     samples = parse_tagged_lines(log, "WAVE")[:limit]
     if not samples:

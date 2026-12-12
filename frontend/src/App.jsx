@@ -9,6 +9,7 @@ const NAV_GROUPS = [
       { to: "/decode", label: "地址分段" },
       { to: "/lookup", label: "双路命中" },
       { to: "/evict", label: "替换写回" },
+      { to: "/victim", label: "牺牲路规则" },
     ],
   },
   {
@@ -458,6 +459,17 @@ export default function App() {
                 title="替换写回"
                 runLabel="运行冲突写回验证"
                 secondaryTitle="写回缓冲逐字落盘记录"
+              />
+            }
+          />
+          <Route
+            path="/victim"
+            element={
+              <ViewPage
+                endpoint="/api/victim"
+                title="牺牲路规则联检"
+                runLabel="运行双策略牺牲路联检"
+                secondaryTitle="黄金主存写回对读账"
               />
             }
           />

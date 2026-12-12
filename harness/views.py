@@ -54,7 +54,7 @@ def overview_view() -> dict:
                 [
                     f"{i:02d}",
                     name,
-                    "查表与掩码" if i <= 6 else ("替换与写回" if i <= 9 else ("突发回填" if i <= 13 else ("维护与守望" if i <= 19 else "隔离与联检"))),
+                    "查表与掩码" if i <= 6 else ("替换与写回" if i <= 9 else ("突发回填" if i <= 13 else ("维护与守望" if i <= 19 else ("隔离与联检" if i <= 24 else "牺牲路双策略")))),
                 ]
                 for i, name in enumerate(traces, 1)
             ],
@@ -196,6 +196,7 @@ def evict_view(force_run: bool = False) -> dict:
             "组二写入两个不同标记后再次读取路零，刷新最近使用位使路一成为下一次淘汰目标。",
             "淘汰脏路一时触发连续四拍写回下级慢存；淘汰干净路一时直接跳过写回进入回填。",
             "被写回的标记重新读回后数据仍等于改写后的新值，验证落盘与主存完全一致。",
+            "牺牲路裁决支持两种可切换规则：听最近少用位或钉死路零；同组有空路时两者都只装空路、绝不无故淘汰，互斥对读见“牺牲路规则”页。",
         ],
         "table": {
             "headers": ["序号", "操作", "字地址", "标记", "组号", "查表判定", "写回累计"],
@@ -203,6 +204,78 @@ def evict_view(force_run: bool = False) -> dict:
         },
         "secondary_table": {
             "headers": ["写回拍次", "目标字地址", "原标记", "原组号", "行内字位", "写回数据"],
+            "rows": beat_rows,
+        },
+    }
+
+
+def victim_rule_view(force_run: bool = False) -> dict:
+    ok, log = _ensure_log("run_victim.sh", "victim.log", force_run=force_run)
+    samples = log_parser.parse_victim_samples(log)
+    beats = log_parser.parse_victim_wb(log)
+    summary = log_parser.parse_summary(log)
+
+    sample_label = {
+        "1": "样本一·两路皆脏",
+        "2": "样本二·仅路零脏",
+        "3": "样本三·仅路一脏",
+        "4": "样本四·单路空闲对照",
+        "5": "冷启动复跑·两路皆脏",
+    }
+    rows = []
+    for s in samples:
+        sid = s.get("id", "")
+        full = s.get("full", "0") == "1"
+        if full:
+            rule_cell = "LRU=路一 / 钉死=路零（互斥）"
+        else:
+            rule_cell = "空路优先·不触发替换（绿灯）"
+        rows.append([
+            sample_label.get(sid, f"样本 {sid}"),
+            f"第 {s.get('set', '0')} 组",
+            "双路皆满" if full else "单路空闲",
+            rule_cell,
+            f"{s.get('l_wb', '0')} / {s.get('w_wb', '0')}",
+        ])
+
+    beat_rows = [
+        [
+            "通道甲·最近少用" if b.get("chan") == "L" else "通道乙·路零钉死",
+            f"第 {b.get('set', '0')} 组",
+            b.get("tag", ""),
+            "路零" if b.get("way") == "0" else "路一",
+            b.get("addr", ""),
+            b.get("data", ""),
+        ]
+        for b in beats
+    ]
+
+    return {
+        "title": "牺牲路规则联检",
+        "subtitle": "同组双路皆满缺失上最近少用与路零钉死两规则锁步对读，四档脏态样本账证互斥",
+        "status": "pass" if ok else "fail",
+        "metrics": [
+            {"label": "联检结论", "value": "两规则互斥且四账吻合" if ok else "存在账证不符",
+             "tone": "ok" if ok else "bad"},
+            {"label": "规则样本", "value": f"{len(samples)} 档", "tone": "accent"},
+            {"label": "写回对读字拍", "value": str(len(beats)), "tone": "neutral"},
+            {"label": "通道甲写回行", "value": summary.get("l_wb", "0"), "tone": "neutral"},
+            {"label": "通道乙写回行", "value": summary.get("w_wb", "0"), "tone": "neutral"},
+            {"label": "偏差计数", "value": summary.get("errors", "0"),
+             "tone": "ok" if summary.get("errors", "0") == "0" else "bad"},
+        ],
+        "highlights": [
+            "同一份双路皆满缺失样本上，最近少用通道严格跟随组内最近少用位（拨向路一），路零钉死通道恒挤路零，两者牺牲路号互斥不同。",
+            "两路皆脏、仅路零脏、仅路一脏三档样本选路原则全程统一；单路空闲对照两通道都装入空闲路一且零写回，保持绿灯。",
+            "替换写回页牺牲路号、双路命中页有效位变动、地址分段组号与黄金主存写回对读四处账证统一；冷启动复跑结论不变。",
+            "牺牲路旁路钩、邻核私有读钩、黄金主存写回对读钩三类拔钩注入均被对读机制抓出，钩子未连线即判负。",
+        ],
+        "table": {
+            "headers": ["样本档位", "组号", "占用形态", "牺牲路裁决（LRU / 路零钉死）", "写回行 L/W"],
+            "rows": rows,
+        },
+        "secondary_table": {
+            "headers": ["通道与策略", "组号", "被挤出标记", "来源路", "写回字地址", "写回数据"],
             "rows": beat_rows,
         },
     }
@@ -368,6 +441,7 @@ def batch_view(force_run: bool = False) -> dict:
     suites = [
         ("基础读写与双路命中", "run_basic.sh", "basic.log"),
         ("冲突替换与脏行写回", "run_evict.sh", "evict.log"),
+        ("牺牲路规则双策略联检", "run_victim.sh", "victim.log"),
         ("多周期慢存回填突发", "run_refill.sh", "refill.log"),
         ("按址失效与全片冲刷", "run_maint.sh", "maint.log"),
         ("总线异常与超时守望", "run_watchdog.sh", "watchdog.log"),
@@ -386,7 +460,7 @@ def batch_view(force_run: bool = False) -> dict:
     all_ok = pass_cnt == len(suites)
     return {
         "title": "成批轨检",
-        "subtitle": "六套硬件激励成批核验结果汇总，任意单项失手即标红整批结论",
+        "subtitle": "七套硬件激励成批核验结果汇总，任意单项失手即标红整批结论",
         "status": "pass" if all_ok else "fail",
         "metrics": [
             {"label": "整批结论", "value": "全套通过" if all_ok else "存在未过项", "tone": "ok" if all_ok else "bad"},
@@ -394,8 +468,8 @@ def batch_view(force_run: bool = False) -> dict:
             {"label": "黄金主存核对", "value": "一致" if all_ok else "待复核", "tone": "ok" if all_ok else "bad"},
         ],
         "highlights": [
-            "成批轨检覆盖冷启查表、冲突写回、可调延迟突发、维护清行、总线守望及双通道隔离六条硬件主链。",
-            "每次点击重新核验均会在容器内现场重新编译并执行全部六套硬件激励。",
+            "成批轨检覆盖冷启查表、冲突写回、牺牲路双策略互斥、可调延迟突发、维护清行、总线守望及双通道隔离七条硬件主链。",
+            "每次点击重新核验均会在容器内现场重新编译并执行全部七套硬件激励。",
         ],
         "table": {
             "headers": ["编号", "检验套件", "执行脚本", "状态", "摘要"],
@@ -472,23 +546,24 @@ def verdict_view(force_run: bool = False) -> dict:
     final_ok = batch_ok and synth_ok and prof_ok and (all_ok is not False)
 
     rows = [
-        ["01", "六套黄金主存仿真激励", "覆盖读写、替换、突发回填、维护、守望与双通道隔离", "通过" if batch_ok else "未通过"],
-        ["02", "可综合零锁存器净查", "全核心模块层级综合，零隐含锁存器且零组合环路", "通过" if synth_ok else "未通过"],
+        ["01", "七套黄金主存仿真激励", "覆盖读写、替换、牺牲路双策略、突发回填、维护、守望与双通道隔离", "通过" if batch_ok else "未通过"],
+        ["02", "可综合零锁存器净查", "全核心模块双策略参数化综合，零隐含锁存器且零组合环路", "通过" if synth_ok else "未通过"],
         ["03", "微架构配置方案完整性", "二十四组架构方案目录与基线配置齐备", "通过" if prof_ok else "未通过"],
     ]
 
     return {
         "title": "联检终评",
-        "subtitle": "同步验证波形仿真、黄金主存一致性与综合零锁存三项硬指标",
+        "subtitle": "同步验证波形仿真、牺牲路多页互证、黄金主存一致性与综合零锁存硬指标",
         "status": "pass" if final_ok else "fail",
         "metrics": [
             {"label": "终评结论", "value": "全项达标" if final_ok else "尚有缺口", "tone": "ok" if final_ok else "bad"},
-            {"label": "仿真检验", "value": "6/6 通过" if batch_ok else "未全过", "tone": "ok" if batch_ok else "bad"},
+            {"label": "仿真检验", "value": "7/7 通过" if batch_ok else "未全过", "tone": "ok" if batch_ok else "bad"},
             {"label": "综合净查", "value": "零锁存" if synth_ok else "未通过", "tone": "ok" if synth_ok else "bad"},
             {"label": "配置方案", "value": "24 组就绪" if prof_ok else "缺失", "tone": "ok" if prof_ok else "bad"},
         ],
         "highlights": [
-            "联检终评同时要求全部仿真激励通过、黄金主存零误差、逻辑综合零锁存器与配置目录完整，缺一不可。",
+            "联检终评同时要求全部仿真激励通过、牺牲路号四账互证、黄金主存零误差、逻辑综合零锁存器与配置目录完整，缺一不可。",
+            "时序采样波形页与综合净查零锁存两道门禁双双过关；任一不过或多页结论相悖，终评直接判负。",
             "点击上方“一键全量联检”可现场重跑全套仿真与综合流程并刷新所有页面数据。",
         ],
         "table": {

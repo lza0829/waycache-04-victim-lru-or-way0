@@ -1,7 +1,10 @@
 `include "waycache_defs.vh"
 
 // 顶层二路组相联片上缓存控制器
-module waycache_top (
+module waycache_top #(
+    // 牺牲路裁决策略：0=组内最近少用（缺省），1=双路皆满时钉死路零
+    parameter WC_VICTIM_POLICY = 0
+) (
     input  wire                  clk,
     input  wire                  rst_n,
 
@@ -46,7 +49,27 @@ module waycache_top (
     output wire [3:0]            dbg_state,
     output wire                  dbg_victim_way,
     output wire                  dbg_hit_way,
-    output wire [3:0]            dbg_byte_parity
+    output wire [3:0]            dbg_byte_parity,
+
+    // 牺牲路裁决观测钩（替换写回页对读用）
+    // dbg_victim_comb  ：替换决策器组合输出，双路皆满时的候选牺牲路号
+    // dbg_victim_lru   ：最近少用位对本组的指向（听最近少用规则的期望值）
+    // dbg_victim_pol   ：当前编译进硬件的牺牲规则，0=最近少用，1=路零钉死
+    // dbg_victim_valid ：本拍查询组双路均有效，牺牲裁决真正生效
+    output wire                  dbg_victim_comb,
+    output wire                  dbg_victim_lru,
+    output wire                  dbg_victim_pol,
+    output wire                  dbg_victim_valid,
+    // 双核隔墙私有读钩：本通道查表组号与双路有效位，供双线程并发探测互不串改
+    output wire [`WC_IDX_W-1:0]  dbg_lookup_set,
+    output wire                  dbg_way0_valid,
+    output wire                  dbg_way1_valid,
+    // 黄金主存写回对读钩：每次写回请求的目标地址、数据与来源路号
+    output wire                  dbg_wb_fire,
+    output wire                  dbg_wb_beat,
+    output wire [`WC_ADDR_W-1:0] dbg_wb_addr,
+    output wire [`WC_DATA_W-1:0] dbg_wb_data,
+    output wire                  dbg_wb_way
 );
     reg [3:0]            state;
     reg [1:0]            lat_op;
@@ -191,23 +214,48 @@ module waycache_top (
         .hit_rdata     (hit_rdata)
     );
 
-    // 最近最少用替换决策
+    // 替换决策：WC_VICTIM_POLICY=0 按组内最近少用位裁决；=1 切换为路零钉死
     reg                  lru_touch_en;
     reg  [`WC_IDX_W-1:0] lru_touch_set;
     reg                  lru_touch_way;
     wire                 victim_way_comb;
+    wire                 victim_lru_ptr;
 
-    repl_lru u_repl_lru (
-        .clk           (clk),
-        .rst_n         (rst_n),
-        .qry_set_idx   (dec_set),
-        .way0_valid    (way0_valid),
-        .way1_valid    (way1_valid),
-        .victim_way    (victim_way_comb),
-        .touch_en      (lru_touch_en),
-        .touch_set_idx (lru_touch_set),
-        .touch_way     (lru_touch_way)
-    );
+`ifdef WC_VICTIM_WAY0
+    localparam WC_EFF_POLICY = 1;
+`else
+    localparam WC_EFF_POLICY = WC_VICTIM_POLICY;
+`endif
+
+    generate
+        if (WC_EFF_POLICY == 1) begin : gen_repl_way0
+            repl_way0 u_repl (
+                .clk           (clk),
+                .rst_n         (rst_n),
+                .qry_set_idx   (dec_set),
+                .way0_valid    (way0_valid),
+                .way1_valid    (way1_valid),
+                .victim_way    (victim_way_comb),
+                .touch_en      (lru_touch_en),
+                .touch_set_idx (lru_touch_set),
+                .touch_way     (lru_touch_way),
+                .lru_ptr_way   (victim_lru_ptr)
+            );
+        end else begin : gen_repl_lru
+            repl_lru u_repl (
+                .clk           (clk),
+                .rst_n         (rst_n),
+                .qry_set_idx   (dec_set),
+                .way0_valid    (way0_valid),
+                .way1_valid    (way1_valid),
+                .victim_way    (victim_way_comb),
+                .touch_en      (lru_touch_en),
+                .touch_set_idx (lru_touch_set),
+                .touch_way     (lru_touch_way),
+                .lru_ptr_way   (victim_lru_ptr)
+            );
+        end
+    endgenerate
 
     // 写回缓冲
     reg                   wb_load_start;
@@ -336,6 +384,24 @@ module waycache_top (
     assign dbg_state      = state;
     assign dbg_victim_way = lat_victim_way;
     assign dbg_hit_way    = hit_way;
+
+    // ---- 牺牲路裁决观测钩：替换写回页与双路命中页对读的统一数据源 ----
+    assign dbg_victim_comb  = victim_way_comb;
+    assign dbg_victim_lru   = victim_lru_ptr;
+    assign dbg_victim_pol    = WC_EFF_POLICY[0];
+    assign dbg_victim_valid = way0_valid && way1_valid;
+    assign dbg_lookup_set   = dec_set;
+    assign dbg_way0_valid   = way0_valid;
+    assign dbg_way1_valid   = way1_valid;
+
+    // ---- 黄金主存写回对读钩 ----
+    // dbg_wb_beat：每个写回总线请求拍都拉高（一行四拍，逐字对读用）
+    // dbg_wb_fire：仅末拍拉高一次（按行计数，与 cnt_wb 语义对齐）
+    assign dbg_wb_beat = (state == `WC_ST_WB_REQ) && mem_req_valid && mem_req_ready;
+    assign dbg_wb_fire = dbg_wb_beat && wb_last_word;
+    assign dbg_wb_addr = mem_req_addr;
+    assign dbg_wb_data = mem_req_wdata;
+    assign dbg_wb_way  = wb_src_way;
 
     line_checksum u_line_checksum (
         .clk          (clk),

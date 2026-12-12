@@ -12,10 +12,15 @@ module repl_lru (
 
     input  wire                 touch_en,
     input  wire [`WC_IDX_W-1:0] touch_set_idx,
-    input  wire                 touch_way
+    input  wire                 touch_way,
+
+    // 观测钩：本组最近少用位当前指向的路号（不随空路优先逻辑改写）
+    output wire                 lru_ptr_way
 );
     // lru_next[set] = 下一次双路均有效时优先被替换的路编号
     reg [`WC_NUM_SETS-1:0] lru_next;
+
+    assign lru_ptr_way = lru_next[qry_set_idx];
 
     always @(*) begin
         if (!way0_valid) begin

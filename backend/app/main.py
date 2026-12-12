@@ -78,6 +78,16 @@ def api_evict_run():
     return _sanitize(views.evict_view(force_run=True))
 
 
+@app.get("/api/victim")
+def api_victim_get():
+    return _sanitize(views.victim_rule_view(force_run=False))
+
+
+@app.post("/api/victim")
+def api_victim_run():
+    return _sanitize(views.victim_rule_view(force_run=True))
+
+
 @app.get("/api/refill")
 def api_refill_get():
     return _sanitize(views.refill_view(force_run=False))
